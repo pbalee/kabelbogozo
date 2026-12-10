@@ -54,10 +54,23 @@ a kereszteződések szögét, a hajtűkanyarokat és a túl közel futó szálak
 python3 tools/gen_levels.py --preview   # pályák + docs/levels_preview.png
 ```
 
+## Ikon és indítókép
+
+Az `icon.png`, `icon.ico`, `assets/splash.png` és az Android ikonok (`assets/android/`) a kábel-textúrákból készülnek:
+
+```
+python3 tools/make_icons.py
+```
+
 ## Export
 
 Androidhoz az exportbeállításoknál a „Filters to export non-resource files” mezőbe írd be: `*.json`
 (különben a pályák nem kerülnek a csomagba).
+
+Android ikonok (Opciók → Launcher Icons):
+- Main 192×192: `res://assets/android/icon_192.png`
+- Adaptive Foreground 432×432: `res://assets/android/icon_fg_432.png`
+- Adaptive Background 432×432: `res://assets/android/icon_bg_432.png`
 
 ## Tervek
 
