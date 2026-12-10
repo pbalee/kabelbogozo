@@ -4,12 +4,17 @@ extends Node2D
 ## a látványa egy Verlet-lánc, ami rugóval követi a célpozíciókat.
 ## A "slide" érték azt mondja meg, mennyit csúszott a zsinór a saját
 ## útján a kivezető felé.
+##
+## Megjelenés: neon cső. Rétegek alulról: fényudvar (additív), rés a
+## kereszteződésekhez (panelszínű), sötétebb cső, világos belső mag,
+## és néhány fém gyűrű a csövön.
 
 signal removed(rope: Rope)
 
 const SEG := 12.0           # láncszemek távolsága (px)
-const WIDTH := 18.0         # zsinór vastagsága
-const GAP := 12.0           # rés a kereszteződésekben (a körvonal többlete)
+const WIDTH := 20.0         # cső vastagsága
+const GAP := 14.0           # rés a kereszteződésekben (a körvonal többlete)
+const RING_STEP := 11       # minden hányadik láncszemen legyen fém gyűrű
 const STIFFNESS := 0.35     # mennyire húzza a rugó a célpontok felé
 const DAMPING := 0.86       # Verlet csillapítás
 const BACK_SPEED := 900.0   # visszaugrás sebessége (px/s)
@@ -17,7 +22,7 @@ const OUT_SPEED := 1400.0   # kihúzás sebessége (px/s)
 
 enum State { IDLE, DRAG, BACK, OUT }
 
-var color := Color("#D85A30")
+var color := Color("#FF8A3D")
 var layer := 0
 var curve := Curve2D.new()
 var length := 0.0
@@ -29,15 +34,15 @@ var _state := State.IDLE
 var _pts := PackedVector2Array()
 var _prev := PackedVector2Array()
 var _flash := 0.0
-var _bg := Color.WHITE
-var _outline := Line2D.new()
+var _glow := Line2D.new()
+var _gap := Line2D.new()
 var _body := Line2D.new()
+var _core := Line2D.new()
 
 
-func setup(data: Dictionary, bg: Color) -> void:
-	color = Color(str(data.get("color", "#D85A30")))
+func setup(data: Dictionary, gap_color: Color) -> void:
+	color = Color(str(data.get("color", "#FF8A3D")))
 	layer = int(data.get("layer", 0))
-	_bg = bg
 
 	var cps := PackedVector2Array()
 	for p in data.get("points", []):
@@ -59,19 +64,22 @@ func setup(data: Dictionary, bg: Color) -> void:
 		_pts[i] = _target(i * SEG)
 		_prev[i] = _pts[i]
 
-	# Két vonal: alul egy háttérszínű, vastagabb "körvonal", ami kivágja
-	# a rést az alatta futó szálakon, felette maga a zsinór.
-	for line in [_outline, _body]:
+	for line in [_glow, _gap, _body, _core]:
 		line.joint_mode = Line2D.LINE_JOINT_ROUND
 		line.begin_cap_mode = Line2D.LINE_CAP_ROUND
 		line.end_cap_mode = Line2D.LINE_CAP_ROUND
 		line.antialiased = true
 		line.show_behind_parent = true
 		add_child(line)
-	_outline.width = WIDTH + GAP
-	_outline.default_color = bg
+
+	var add := CanvasItemMaterial.new()
+	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_glow.material = add
+	_glow.width = WIDTH * 2.6
+	_gap.width = WIDTH + GAP
+	_gap.default_color = gap_color
 	_body.width = WIDTH
-	_body.default_color = color
+	_core.width = WIDTH * 0.38
 	_sync_lines()
 
 
@@ -160,16 +168,27 @@ func _physics_process(delta: float) -> void:
 
 
 func _sync_lines() -> void:
-	_outline.points = _pts
-	_body.points = _pts
-	_body.default_color = color.lerp(Color.WHITE, _flash * 0.45)
+	var f := _flash * 0.5
+	for line in [_glow, _gap, _body, _core]:
+		line.points = _pts
+	_glow.default_color = Color(color, 0.22 + f * 0.4)
+	_body.default_color = color.darkened(0.2).lerp(Color.WHITE, f * 0.6)
+	_core.default_color = color.lightened(0.55).lerp(Color.WHITE, f)
 
 
 func _draw() -> void:
-	if _pts.is_empty():
+	if _pts.size() < 2:
 		return
-	# A fej (a megfogható vég) egy kis "dugó".
-	var c := color.darkened(0.12).lerp(Color.WHITE, _flash * 0.45)
-	draw_circle(_pts[0], WIDTH * 0.95 + GAP * 0.5, _bg)
-	draw_circle(_pts[0], WIDTH * 0.95, c)
-	draw_circle(_pts[0], WIDTH * 0.35, _bg)
+	# Fém gyűrűk a csövön (a lánccal együtt mozognak).
+	var i := RING_STEP
+	while i < _pts.size() - 4:
+		var dir := (_pts[i + 1] - _pts[i - 1]).normalized()
+		draw_set_transform(_pts[i], dir.angle())
+		var h := WIDTH * 0.72
+		draw_rect(Rect2(-6, -h, 12, h * 2), Look.METAL_DARK)
+		draw_rect(Rect2(-5, -h + 1, 10, h * 2 - 2), Look.METAL)
+		draw_rect(Rect2(-1, -h + 1, 2, h * 2 - 2), Look.METAL_LIGHT)
+		i += RING_STEP
+	draw_set_transform(Vector2.ZERO)
+	# A fej: fém foglalat, ezt fogja meg a játékos.
+	Look.socket(self, _pts[0], color, WIDTH * 1.25, _flash * 0.5)
