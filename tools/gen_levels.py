@@ -5,6 +5,9 @@ Véletlen, de ellenőrzött pályákat készít a levels/ mappába. Minden szál
 rétegben van, így minden pálya megoldható (mindig van legfelső szál).
 A nehézséget a szálak száma, a kereszteződések száma és a függőségi lánc
 hossza (hány szálat kell kivenni egy adott szál előtt) adja.
+A 11. pályától gyűrűk is vannak: a gyűrűvel összefogott szálak egy csoport,
+csak együtt jönnek ki. A generátor ellenőrzi, hogy a csoportok között ne
+legyen körkörös függés (különben a pálya megoldhatatlan lenne).
 
 Használat:
     python3 tools/gen_levels.py            # 004-030 újragenerálása
@@ -27,17 +30,22 @@ MIN_CROSS_ANGLE = 28    # fok; túl lapos kereszteződés nehezen olvasható
 NEAR_MISS = 26          # két szál ne fusson ennyire közel keresztezés nélkül
 MAX_LEN = 1250
 
-COLORS = ["#FF8A3D", "#3FD8E0", "#A78BFA", "#FF5FA2", "#A3E635",
-          "#FACC15", "#4F8CFF", "#FF4D4D", "#E2E8F0"]
+# kábel-kinézetek (scripts/theme.gd SKINS, 1-től) és a fényük színe az előnézethez
+SKIN_COLORS = ["#3FD8E0", "#7CFC3A", "#FF8A3D", "#FF5FD2", "#4F8CFF", "#FACC15", "#A78BFA",
+               "#FF4D4D", "#2EE6C5", "#A3E635", "#FFB020", "#FF7F6A", "#6D5BFF", "#4AF2A1", "#E8C35A"]
+# egymástól jól megkülönböztethető kinézetek előnyben
+SKIN_ORDER = [3, 1, 7, 4, 10, 6, 5, 8, 15, 13, 9, 11, 2, 12, 14]
+HINTS = {11: "A gyűrűvel összefogott kábelek csak együtt mozdulnak."}
+MIN_RING_CLEAR = 45      # a gyűrű ne legyen más kereszteződés / fej / kivezető mellett
 
-# (szálak, min. kereszteződés, min. lánchossz) pályánként, 4-től 30-ig
+# (szálak, min. kereszteződés, min. lánchossz csoportokban, gyűrűk) pályánként, 4-től 30-ig
 PLAN = (
-    [(3, 2, 2)] * 3 +                                  # 4-6
-    [(4, 3, 3)] * 2 + [(4, 4, 3)] * 2 +                # 7-10
-    [(5, 5, 3)] * 2 + [(5, 6, 4)] * 3 +                # 11-15
-    [(6, 7, 4)] * 2 + [(6, 8, 5)] * 3 +                # 16-20
-    [(7, 9, 5)] * 2 + [(7, 10, 6)] * 3 +               # 21-25
-    [(8, 11, 6)] * 2 + [(8, 12, 7)] * 2 + [(9, 13, 7)]  # 26-30
+    [(3, 2, 2, 0)] * 3 +                                        # 4-6
+    [(4, 3, 3, 0)] * 2 + [(4, 4, 3, 0)] * 2 +                   # 7-10
+    [(4, 4, 3, 1)] * 2 + [(5, 5, 3, 1)] * 3 +                   # 11-15  gyűrű
+    [(5, 6, 3, 2)] * 2 + [(6, 7, 4, 2)] * 3 +                   # 16-20
+    [(6, 8, 4, 2)] * 2 + [(7, 9, 5, 2)] * 3 +                   # 21-25
+    [(7, 10, 5, 2)] * 2 + [(8, 11, 5, 2)] * 2 + [(8, 12, 5, 3)]  # 26-30
 )
 
 
@@ -152,17 +160,71 @@ def rope_ok(path):
     return True
 
 
-def depth(n, blockers):
-    memo = {}
+def group_depth(n, blockers, groups):
+    """Leghosszabb kivételi lánc csoportokban; None, ha körkörös (megoldhatatlan)."""
+    gid = {}
+    for k, g in enumerate(groups):
+        for i in g:
+            gid[i] = k
+    edges = {k: set() for k in range(len(groups))}
+    for i in range(n):
+        for b in blockers[i]:
+            if gid[b] != gid[i]:
+                edges[gid[i]].add(gid[b])
+    memo, stack = {}, set()
 
-    def d(i):
-        if i not in memo:
-            memo[i] = 1 + max((d(b) for b in blockers[i]), default=0)
-        return memo[i]
-    return max(d(i) for i in range(n))
+    def d(k):
+        if k in stack:
+            raise ValueError
+        if k not in memo:
+            stack.add(k)
+            memo[k] = 1 + max((d(e) for e in edges[k]), default=0)
+            stack.discard(k)
+        return memo[k]
+    try:
+        return max(d(k) for k in range(len(groups)))
+    except ValueError:
+        return None
 
 
-def try_level(rng, n, min_cross, min_depth):
+def pick_rings(rng, n, paths, cps_list, blockers, count):
+    """count db gyűrű diszjunkt, egymást keresztező párokra; [] ha nem sikerül."""
+    if count == 0:
+        return [], [[i] for i in range(n)]
+    all_x = {}
+    for i in range(n):
+        for j in range(i + 1, n):
+            xs = crossings(paths[i], paths[j])
+            if xs:
+                all_x[(i, j)] = [pt for pt, _ in xs]
+    pairs = list(all_x)
+    for _ in range(40):
+        rng.shuffle(pairs)
+        chosen, used = [], set()
+        for i, j in pairs:
+            if i in used or j in used:
+                continue
+            ring_pt = all_x[(i, j)][0]
+            others = [pt for k, v in all_x.items() if k != (i, j) for pt in v] + all_x[(i, j)][1:]
+            ends = [c[0] for c in cps_list] + [c[-1] for c in cps_list]
+            if any(math.dist(ring_pt, o) < MIN_RING_CLEAR for o in others + ends):
+                continue
+            chosen.append([i, j]); used |= {i, j}
+            if len(chosen) == count:
+                break
+        if len(chosen) < count:
+            continue
+        groups = [list(c) for c in chosen] + [[i] for i in range(n) if i not in used]
+        if group_depth(n, blockers, groups) is None:
+            continue
+        # a gyűrű számítson: legalább egy csoport tagja legyen kívülről lefogva
+        if not any(b not in c for c in chosen for i in c for b in blockers[i]):
+            continue
+        return chosen, groups
+    return None, None
+
+
+def try_level(rng, n, min_cross, min_depth, ring_count=0):
     cps_list, paths = [], []
     for _ in range(n):
         for _attempt in range(200):
@@ -214,35 +276,51 @@ def try_level(rng, n, min_cross, min_depth):
                     total += len(crossings(paths[i], paths[j]))
         if not crossed_any:
             return None
-    if total < min_cross or depth(n, blockers) < min_depth:
+    if total < min_cross:
         return None
-    colors = COLORS[:n]
-    rng.shuffle(colors)
-    ropes = [{"color": colors[i], "layer": layers[i], "points": [list(p) for p in cps_list[i]]} for i in range(n)]
-    return {"ropes": ropes, "_stats": {"crossings": total, "depth": depth(n, blockers)}}
+    rings, groups = pick_rings(rng, n, paths, cps_list, blockers, ring_count)
+    if rings is None:
+        return None
+    dep = group_depth(n, blockers, groups)
+    if dep is None or dep < min_depth:
+        return None
+    skins = SKIN_ORDER[:n]
+    rng.shuffle(skins)
+    ropes = [{"skin": skins[i], "layer": layers[i], "points": [list(p) for p in cps_list[i]]} for i in range(n)]
+    out = {"ropes": ropes, "_stats": {"crossings": total, "depth": dep, "rings": len(rings)}}
+    if rings:
+        out["rings"] = rings
+    return out
 
 
 def main():
     root = Path(__file__).resolve().parent.parent
     out_dir = root / "levels"
     made = []
-    for idx, (n, mc, md) in enumerate(PLAN, start=4):
+    for idx, (n, mc, md, rc) in enumerate(PLAN, start=4):
         rng = random.Random(1000 + idx)
         level = None
         tries = 0
         while level is None:
             tries += 1
-            level = try_level(rng, n, mc, md)
+            level = try_level(rng, n, mc, md, rc)
         stats = level.pop("_stats")
         level = {"name": f"{idx}. pálya", **level}
+        if idx in HINTS:
+            level["hint"] = HINTS[idx]
         with open(out_dir / f"{idx:03d}.json", "w", encoding="utf-8") as f:
             f.write("{\n")
             f.write(f'  "name": {json.dumps(level["name"], ensure_ascii=False)},\n')
+            if "hint" in level:
+                f.write(f'  "hint": {json.dumps(level["hint"], ensure_ascii=False)},\n')
+            if "rings" in level:
+                f.write(f'  "rings": {json.dumps(level["rings"])},\n')
             f.write('  "ropes": [\n')
             rows = [f"    {json.dumps(r)}" for r in level["ropes"]]
             f.write(",\n".join(rows) + "\n  ]\n}\n")
         made.append((idx, n, stats, tries))
-        print(f"{idx:3d}: {n} szál, {stats['crossings']:2d} keresztezés, lánc {stats['depth']}  ({tries} próba)")
+        print(f"{idx:3d}: {n} szál, {stats['crossings']:2d} keresztezés, lánc {stats['depth']}, "
+              f"gyűrű {stats['rings']}  ({tries} próba)")
     if "--preview" in sys.argv:
         preview(out_dir, root / "docs" / "levels_preview.png")
 
@@ -261,13 +339,21 @@ def preview(out_dir, png):
         oy = 12 + (k // cols) * (th + 30) + 18
         dr.text((ox, oy - 16), f.stem, fill="#4FE3D6")
         dr.rectangle([ox, oy, ox + tw, oy + th], fill="#111D23", outline="#8C979E")
-        for r in sorted(data["ropes"], key=lambda r: r["layer"]):
-            path = [(ox + x * scale, oy + y * scale) for x, y in catmull([tuple(p) for p in r["points"]])]
+        paths = []
+        for r in data["ropes"]:
+            col = SKIN_COLORS[r["skin"] - 1] if "skin" in r else r["color"]
+            paths.append(([(ox + x * scale, oy + y * scale) for x, y in catmull([tuple(p) for p in r["points"]])], col, r["layer"]))
+        for path, col, _ in sorted(paths, key=lambda t: t[2]):
             dr.line(path, fill="#111D23", width=8, joint="curve")
-            dr.line(path, fill=r["color"], width=5, joint="curve")
+            dr.line(path, fill=col, width=5, joint="curve")
             hx, hy = path[0]
             dr.ellipse([hx - 6, hy - 6, hx + 6, hy + 6], fill="#8C979E")
-            dr.ellipse([hx - 3, hy - 3, hx + 3, hy + 3], fill=r["color"])
+            dr.ellipse([hx - 3, hy - 3, hx + 3, hy + 3], fill=col)
+        for a, b in data.get("rings", []):
+            xs = crossings(paths[a][0], paths[b][0])
+            if xs:
+                (rx, ry), _ = xs[0]
+                dr.ellipse([rx - 7, ry - 7, rx + 7, ry + 7], outline="#E6F4F3", width=3)
     img.save(png)
     print("előnézet:", png)
 

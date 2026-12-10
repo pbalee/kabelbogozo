@@ -1,7 +1,9 @@
 extends Node2D
 ## Pálya betöltése, a felül/alul logika és a bemenet kezelése.
-## A szabály: egy zsinór akkor húzható ki, ha egyetlen még pályán lévő,
-## magasabb rétegű zsinór sem keresztezi.
+## A szabály: egy kábel akkor húzható ki, ha egyetlen még pályán lévő,
+## magasabb rétegű kábel sem keresztezi.
+## Gyűrű: a gyűrűvel összefogott kábelek egy csoportot alkotnak; csak együtt
+## mozognak, és csak akkor jönnek ki, ha a csoporton kívül semmi sincs rajtuk.
 
 const SCREEN := Vector2(720, 1280)
 const BOARD_POS := Vector2(60, 240)
@@ -14,6 +16,8 @@ var levels: Array[String] = []
 var level_index := 0
 var ropes: Array[Rope] = []
 var blockers := {}            # Rope -> Array[Rope] (ami rajta fekszik)
+var group := {}               # Rope -> Array[Rope] (gyűrűvel összefogott csoport)
+var rings: Array = []         # [Rope a, Rope b, ív a-n]
 var grabbed: Rope = null
 var leaving := 0
 var busy := false
@@ -24,6 +28,7 @@ var sockets: Node2D
 var title: Label
 var sector: Label
 var done_label: Label
+var hint: Label
 
 
 func _ready() -> void:
@@ -92,6 +97,15 @@ func _build_ui() -> void:
 	done_label.visible = false
 	add_child(done_label)
 
+	hint = Label.new()
+	hint.position = Vector2(60, 1176)
+	hint.size = Vector2(600, 80)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size", 24)
+	hint.add_theme_color_override("font_color", Color(Look.CYAN, 0.8))
+	add_child(hint)
+
 
 func _draw() -> void:
 	# Háttér, oldalsávok, díszítő vonalak és a fém keret a tábla körül.
@@ -151,6 +165,8 @@ func _load_level(i: int) -> void:
 			r.queue_free()
 	ropes.clear()
 	blockers.clear()
+	group.clear()
+	rings.clear()
 
 	if levels.is_empty():
 		title.text = "Nincs pálya"
@@ -163,17 +179,54 @@ func _load_level(i: int) -> void:
 
 	title.text = "%d. pálya" % (level_index + 1)
 	sector.text = "[ SECTOR // %02d ]" % (level_index + 1)
+	hint.text = str(data.get("hint", ""))
 	var defs: Array = data.get("ropes", [])
-	defs.sort_custom(func(a, b): return int(a.get("layer", 0)) < int(b.get("layer", 0)))
-	for d in defs:
+	var by_index := {}
+	var order := range(defs.size())
+	order.sort_custom(func(a, b): return int(defs[a].get("layer", 0)) < int(defs[b].get("layer", 0)))
+	for k in order:
 		var r := Rope.new()
-		board.add_child(r)   # rétegsorrendben -> a felső szál rajzolódik később
-		r.setup(d, Look.PANEL)
+		board.add_child(r)   # rétegsorrendben -> a felső kábel rajzolódik később
+		r.setup(defs[k], Look.PANEL)
 		r.removed.connect(_on_rope_removed)
 		ropes.append(r)
+		by_index[k] = r
+		group[r] = [r]
 	board.move_child(sockets, -1)
 	_compute_blockers()
+	for pair in data.get("rings", []):
+		_add_ring(by_index.get(int(pair[0])), by_index.get(int(pair[1])))
 	sockets.queue_redraw()
+
+
+func _add_ring(a: Rope, b: Rope) -> void:
+	if a == null or b == null or a == b:
+		push_warning("Hibás gyűrű a pályafájlban")
+		return
+	var hit := _first_crossing(a.path_points(), b.path_points())
+	if hit.is_empty():
+		push_warning("A gyűrűs kábelek nem keresztezik egymást")
+		return
+	rings.append([a, b, hit[1]])
+	# a két csoport egyesítése
+	var merged: Array = group[a].duplicate()
+	for r in group[b]:
+		if not r in merged:
+			merged.append(r)
+	for r in merged:
+		group[r] = merged
+
+
+func _first_crossing(p: PackedVector2Array, q: PackedVector2Array) -> Array:
+	## [pont, ív a p mentén] az első kereszteződésnél, vagy [] ha nincs.
+	var arc := 0.0
+	for i in p.size() - 1:
+		for j in q.size() - 1:
+			var x = Geometry2D.segment_intersects_segment(p[i], p[i + 1], q[j], q[j + 1])
+			if x != null:
+				return [x, arc + p[i].distance_to(x)]
+		arc += p[i].distance_to(p[i + 1])
+	return []
 
 
 func _compute_blockers() -> void:
@@ -202,10 +255,18 @@ func _polylines_cross(p: PackedVector2Array, q: PackedVector2Array) -> bool:
 
 
 func _is_free(r: Rope) -> bool:
-	for b in blockers.get(r, []):
-		if b in ropes:
-			return false
+	## A kábel (és a csoportja) szabad, ha a csoporton kívül semmi sincs rajta.
+	var members: Array = group.get(r, [r])
+	for m in members:
+		for b in blockers.get(m, []):
+			if b in ropes and not b in members:
+				return false
 	return true
+
+
+func _process(_delta: float) -> void:
+	if not rings.is_empty():
+		sockets.queue_redraw()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -225,22 +286,29 @@ func _try_grab(p: Vector2) -> void:
 		var r := ropes[k]
 		if r.head_position().distance_to(p) <= GRAB_RADIUS:
 			grabbed = r
-			r.begin_drag()
+			for m in group[r]:
+				m.begin_drag()
 			return
 
 
 func _drag(p: Vector2) -> void:
 	var r := grabbed
 	var want := r.curve.get_closest_offset(p)
+	var members: Array = group[r]
 	if _is_free(r):
 		r.slide = want
 	else:
 		# Lefogva: csak egy kicsit enged, aztán megfeszül.
 		r.slide = TENSION * tanh(want / (TENSION * 2.0))
 		if want > TENSION * 1.5:
-			for b in blockers[r]:
-				if b in ropes:
-					b.flash()
+			for m in members:
+				for b in blockers[m]:
+					if b in ropes and not b in members:
+						b.flash()
+	# a csoport többi tagja arányosan együtt csúszik
+	for m in members:
+		if m != r:
+			m.slide = r.slide / r.length * m.length
 
 
 func _release() -> void:
@@ -248,13 +316,16 @@ func _release() -> void:
 		return
 	var r := grabbed
 	grabbed = null
+	var members: Array = group[r]
 	if _is_free(r) and r.slide > r.length * PULL_OUT_RATIO:
-		ropes.erase(r)
-		leaving += 1
-		r.pull_out()
+		for m in members:
+			ropes.erase(m)
+			leaving += 1
+			m.pull_out()
 		sockets.queue_redraw()
 	else:
-		r.spring_back()
+		for m in members:
+			m.spring_back()
 
 
 func _on_rope_removed(_r: Rope) -> void:
@@ -275,3 +346,11 @@ func _win() -> void:
 func _draw_sockets() -> void:
 	for r in ropes:
 		Look.socket(sockets, r.exit_point, r.color, 26.0)
+	for ring in rings:
+		var a: Rope = ring[0]
+		if not is_instance_valid(a):
+			continue
+		var d: float = ring[2]
+		var pos := a.point_at(d)
+		var dir := a.point_at(d + 6.0) - a.point_at(d - 6.0)
+		Look.ring(sockets, pos, dir.angle() + PI / 2.0, 20.0)

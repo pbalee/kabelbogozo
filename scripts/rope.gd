@@ -5,16 +5,15 @@ extends Node2D
 ## A "slide" érték azt mondja meg, mennyit csúszott a zsinór a saját
 ## útján a kivezető felé.
 ##
-## Megjelenés: neon cső. Rétegek alulról: fényudvar (additív), rés a
-## kereszteződésekhez (panelszínű), sötétebb cső, világos belső mag,
-## és néhány fém gyűrű a csövön.
+## Megjelenés: textúrázott neon kábel (textures/cable_XX.png, csempézve).
+## Rétegek alulról: fényudvar (additív), rés a kereszteződésekhez
+## (panelszínű), maga a kábel.
 
 signal removed(rope: Rope)
 
 const SEG := 12.0           # láncszemek távolsága (px)
-const WIDTH := 20.0         # cső vastagsága
+const WIDTH := 24.0         # kábel vastagsága
 const GAP := 14.0           # rés a kereszteződésekben (a körvonal többlete)
-const RING_STEP := 11       # minden hányadik láncszemen legyen fém gyűrű
 const STIFFNESS := 0.35     # mennyire húzza a rugó a célpontok felé
 const DAMPING := 0.86       # Verlet csillapítás
 const BACK_SPEED := 900.0   # visszaugrás sebessége (px/s)
@@ -37,11 +36,11 @@ var _flash := 0.0
 var _glow := Line2D.new()
 var _gap := Line2D.new()
 var _body := Line2D.new()
-var _core := Line2D.new()
 
 
 func setup(data: Dictionary, gap_color: Color) -> void:
-	color = Color(str(data.get("color", "#FF8A3D")))
+	var skin := Look.skin_for(data)
+	color = Look.SKINS[skin][1]
 	layer = int(data.get("layer", 0))
 
 	var cps := PackedVector2Array()
@@ -64,7 +63,7 @@ func setup(data: Dictionary, gap_color: Color) -> void:
 		_pts[i] = _target(i * SEG)
 		_prev[i] = _pts[i]
 
-	for line in [_glow, _gap, _body, _core]:
+	for line in [_glow, _gap, _body]:
 		line.joint_mode = Line2D.LINE_JOINT_ROUND
 		line.begin_cap_mode = Line2D.LINE_CAP_ROUND
 		line.end_cap_mode = Line2D.LINE_CAP_ROUND
@@ -79,7 +78,9 @@ func setup(data: Dictionary, gap_color: Color) -> void:
 	_gap.width = WIDTH + GAP
 	_gap.default_color = gap_color
 	_body.width = WIDTH
-	_core.width = WIDTH * 0.38
+	_body.texture = load(Look.SKINS[skin][0])
+	_body.texture_mode = Line2D.LINE_TEXTURE_TILE
+	_body.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	_sync_lines()
 
 
@@ -96,6 +97,15 @@ func _build_curve(cps: PackedVector2Array) -> void:
 
 func path_points() -> PackedVector2Array:
 	return curve.get_baked_points()
+
+
+func point_at(d: float) -> Vector2:
+	## A kábel anyagának d távolságra lévő pontja a fejtől (a kábellel együtt mozog).
+	if _pts.size() < 2:
+		return head_position()
+	var f := clampf(d / SEG, 0.0, _pts.size() - 1.001)
+	var i := int(f)
+	return _pts[i].lerp(_pts[i + 1], f - i)
 
 
 func head_position() -> Vector2:
@@ -169,26 +179,14 @@ func _physics_process(delta: float) -> void:
 
 func _sync_lines() -> void:
 	var f := _flash * 0.5
-	for line in [_glow, _gap, _body, _core]:
+	for line in [_glow, _gap, _body]:
 		line.points = _pts
 	_glow.default_color = Color(color, 0.22 + f * 0.4)
-	_body.default_color = color.darkened(0.2).lerp(Color.WHITE, f * 0.6)
-	_core.default_color = color.lightened(0.55).lerp(Color.WHITE, f)
+	_body.default_color = Color(1.0 + f, 1.0 + f, 1.0 + f)
 
 
 func _draw() -> void:
 	if _pts.size() < 2:
 		return
-	# Fém gyűrűk a csövön (a lánccal együtt mozognak).
-	var i := RING_STEP
-	while i < _pts.size() - 4:
-		var dir := (_pts[i + 1] - _pts[i - 1]).normalized()
-		draw_set_transform(_pts[i], dir.angle())
-		var h := WIDTH * 0.72
-		draw_rect(Rect2(-6, -h, 12, h * 2), Look.METAL_DARK)
-		draw_rect(Rect2(-5, -h + 1, 10, h * 2 - 2), Look.METAL)
-		draw_rect(Rect2(-1, -h + 1, 2, h * 2 - 2), Look.METAL_LIGHT)
-		i += RING_STEP
-	draw_set_transform(Vector2.ZERO)
 	# A fej: fém foglalat, ezt fogja meg a játékos.
 	Look.socket(self, _pts[0], color, WIDTH * 1.25, _flash * 0.5)

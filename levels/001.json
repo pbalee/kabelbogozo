@@ -1,6 +1,7 @@
 {
   "name": "Első húzás",
+  "hint": "Fogd meg a dugót, és húzd végig a kábel mentén a kivezetőig.",
   "ropes": [
-    { "color": "#FF8A3D", "layer": 0, "points": [[300, 200], [240, 430], [320, 640], [300, 800]] }
+    {"skin": 3, "layer": 0, "points": [[300, 200], [240, 430], [320, 640], [300, 800]]}
   ]
 }
