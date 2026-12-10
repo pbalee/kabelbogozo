@@ -31,6 +31,16 @@ kihúzni, ha egyetlen másik sem fekszik rajta.
 - `points`: az első pont a fej (ezt fogja meg a játékos), az utolsó a kivezető, ami a tábla szélén legyen.
 - `layer`: nagyobb szám = feljebb van. Két egymást keresztező zsinór nem lehet azonos rétegben.
 
+## Pályagenerátor
+
+A 4–30. pályát a `tools/gen_levels.py` készíti (rögzített véletlenmaggal, így újrafuttatva ugyanazt adja).
+Minden szál más rétegben van, ezért minden pálya megoldható. Ellenőrzi a fejek és kivezetők távolságát,
+a kereszteződések szögét, a hajtűkanyarokat és a túl közel futó szálakat.
+
+```
+python3 tools/gen_levels.py --preview   # pályák + docs/levels_preview.png
+```
+
 ## Export
 
 Androidhoz az exportbeállításoknál a „Filters to export non-resource files” mezőbe írd be: `*.json`
